@@ -95,9 +95,11 @@
     /* Interactive Diagram Viewer */
     .diag-wrap{margin:10px 0;border:1px solid var(--bd);border-radius:12px;background:#fff;overflow:hidden}
     .diag-bar{display:flex;align-items:center;justify-content:space-between;gap:4px;padding:5px 8px;background:var(--alt);border-bottom:1px solid var(--bd);font-size:.72rem;font-weight:700;color:var(--mut)}
-    .diag-stage{position:relative;height:240px;overflow:hidden;display:flex;align-items:center;justify-content:center;cursor:grab;touch-action:none;background:radial-gradient(#E2E8F0 1px,transparent 1px);background-size:16px 16px}
+    .diag-stage{position:relative;height:260px;overflow:hidden;display:flex;align-items:center;justify-content:center;cursor:grab;touch-action:none;background:radial-gradient(#E2E8F0 1px,transparent 1px);background-size:16px 16px}
     .diag-stage:active{cursor:grabbing}
-    .diag-inner{transition:transform .12s ease-out;transform-origin:center center;display:flex;align-items:center;justify-content:center}
+    .diag-inner{transition:transform .12s ease-out;transform-origin:center center;display:flex;align-items:center;justify-content:center;padding:8px}
+    .diag-inner svg{max-width:100%;max-height:242px;width:auto;height:auto;display:block}
+    .diag-legend{display:flex;flex-wrap:wrap;gap:5px;justify-content:center;padding:7px 10px;border-top:1px solid var(--bd);background:#FAFCFF;font-size:.74rem;font-weight:700}
     .diag-tip{position:absolute;bottom:6px;left:50%;transform:translateX(-50%);background:rgba(15,23,42,.88);color:#fff;font-size:.74rem;font-weight:700;padding:4px 10px;border-radius:99px;pointer-events:none;max-width:92%;text-align:center}
 
     /* Quiz Layout (Portrait & Landscape Split-Screen) */
@@ -569,7 +571,21 @@
       const out=[], parents=setObj.main_questions||setObj.items||[];
       parents.forEach((p,pi)=>{
         const subs=p.sub_questions||p.parts||p.questions||[];
-        if(subs.length) subs.forEach((s,si)=>out.push({...s, stimulus:s.stimulus||p.stimulus||p.context_bm||"", diagram_spec:s.diagram_spec||p.diagram_spec||null, svg_markup:s.svg_markup||p.svg_markup||null, part_label:s.part_label||`${pi+1}(${String.fromCharCode(97+si)})`}));
+        if(subs.length) subs.forEach((s,si)=>out.push({
+          ...s,
+          stimulus: s.stimulus||p.stimulus||p.context_bm||p.scenario||"",
+          stimulus_en: s.stimulus_en||p.stimulus_en||p.context_en||"",
+          diagram_spec: s.diagram_spec||p.diagram_spec||null,
+          diagram: s.diagram||p.diagram||null,
+          visual: s.visual||p.visual||null,
+          visual_spec: s.visual_spec||p.visual_spec||null,
+          chart: s.chart||p.chart||null,
+          figure: s.figure||p.figure||null,
+          svg_markup: s.svg_markup||p.svg_markup||null,
+          svg: s.svg||p.svg||null,
+          image_url: s.image_url||p.image_url||null,
+          part_label: s.part_label||`${pi+1}(${String.fromCharCode(97+si)})`
+        }));
         else out.push(p);
       });
       return out;
@@ -684,89 +700,530 @@
       return s.replace(/\n/g, "<br>");
     }
 
-    function buildDiagramSVG(q){
-      const raw = q.svg_markup || q.svg || (typeof q.diagram==="string" && q.diagram.includes("<svg") ? q.diagram : null);
-      if(raw) return raw;
-      const sp = q.diagram_spec || (typeof q.diagram==="object" ? q.diagram : null);
-      if(!sp || !sp.type) return "";
+    const DIAG_COLORS = ["#0D9488","#3B82F6","#F59E0B","#8B5CF6","#EC4899","#10B981","#EF4444","#06B6D4","#6366F1","#84CC16"];
+    const COLOR_MAP = {
+      merah:"#EF4444",red:"#EF4444",biru:"#3B82F6",blue:"#3B82F6",hijau:"#10B981",green:"#10B981",
+      kuning:"#F59E0B",yellow:"#EAB308",oren:"#F97316",jingga:"#F97316",orange:"#F97316",
+      ungu:"#8B5CF6",purple:"#8B5CF6",merah_jambu:"#EC4899",pink:"#EC4899",hitam:"#1E293B",black:"#1E293B",
+      putih:"#E2E8F0",white:"#E2E8F0",kelabu:"#64748B",grey:"#64748B",gray:"#64748B",coklat:"#92400E",brown:"#92400E",teal:"#0D9488"
+    };
+    function resolveColor(c, idx=0){
+      if(!c) return DIAG_COLORS[idx % DIAG_COLORS.length];
+      const k = String(c).trim().toLowerCase().replace(/\s+/g,"_");
+      if(/^#|^rgb|^hsl/.test(k)) return c;
+      return COLOR_MAP[k] || DIAG_COLORS[idx % DIAG_COLORS.length];
+    }
+    function parseNumVal(v){
+      if(typeof v==="number" && !isNaN(v)) return v;
+      if(v===null || v===undefined) return NaN;
+      const s = String(v).trim();
+      if(!s || s==="?" || /^(unknown|x|y|k|m|p)$/i.test(s)) return NaN;
+      const fm = s.match(/^(\d+)\s*\/\s*(\d+)$/);
+      if(fm && Number(fm[2])>0) return Number(fm[1])/Number(fm[2]);
+      const mm = s.match(/^(\d+)\s+(\d+)\s*\/\s*(\d+)$/);
+      if(mm && Number(mm[3])>0) return Number(mm[1]) + Number(mm[2])/Number(mm[3]);
+      const n = parseFloat(s.replace(/[^\d.\-]/g,""));
+      return isNaN(n) ? NaN : n;
+    }
 
-      if(sp.type==="cartesian"){
-        const mx=sp.maxX||6, my=sp.maxY||6, pad=34, st=30, W=pad*2+mx*st, H=pad*2+my*st;
-        let g="";
+    function getDiagramSpec(q){
+      if(!q) return { rawSvg:null, spec:null, img:null };
+      const rawSvg = q.svg_markup || q.svg || q.diagram_svg || (typeof q.diagram==="string" && q.diagram.includes("<svg") ? q.diagram : null) || (typeof q.visual==="string" && q.visual.includes("<svg") ? q.visual : null);
+      if(rawSvg) return { rawSvg, spec:null, img:null };
+      const img = q.image_url || q.diagram_url || null;
+      let cand = q.diagram_spec ?? q.diagram ?? q.visual_spec ?? q.visual ?? q.chart ?? q.figure ?? q.graphic ?? q.illustration ?? q.stimulus_diagram ?? null;
+      if(typeof cand==="string"){
+        const tr = cand.trim();
+        if(tr.startsWith("{") || tr.startsWith("[")){ try { cand = JSON.parse(tr); } catch { cand = null; } }
+        else cand = null;
+      }
+      if(!cand || typeof cand!=="object") return { rawSvg:null, spec:null, img };
+      return { rawSvg:null, spec:cand, img };
+    }
+
+    function inferDiagramType(sp){
+      let tp = String(sp.type || sp.kind || sp.diagram_type || sp.chart_type || "").toLowerCase().trim().replace(/[\s-]+/g,"_");
+      if(tp) return tp;
+      if(sp.points || sp.pts || sp.coords || sp.coordinates || sp.locations) return "cartesian";
+      if(sp.sectors && (sp.pointer || sp.arrow || sp.equal)) return "spinner";
+      if(sp.slices || sp.sectors || sp.segments || sp.angles || sp.percentages) return "pie_chart";
+      if(sp.bars || sp.bar_data) return "bar_chart";
+      if(sp.marbles || sp.cards || sp.balls || sp.beads || sp.bag) return "bag";
+      if(sp.rows || sp.headers || sp.columns || sp.ticks) return "table";
+      if(sp.sides || sp.n_sides) return "regular_polygon";
+      if(sp.radius || sp.diameter || sp.circles) return "circle_part";
+      return "generic";
+    }
+
+    function parsePieItems(sp){
+      let arr = sp.slices || sp.sectors || sp.segments || sp.parts || sp.data || sp.items || sp.categories || sp.entries || null;
+      let out = [];
+      if(Array.isArray(arr)){
+        out = arr.map((item,i)=>{
+          if(typeof item==="string" || typeof item==="number"){
+            return { label:String(item), rawVal:item, val:parseNumVal(item), color:resolveColor(null,i), unit:"" };
+          }
+          const lbl = item.label ?? item.name ?? item.category ?? item.title ?? item.item ?? item.text ?? item.bm ?? item.en ?? `Sektor ${i+1}`;
+          const raw = item.value ?? item.val ?? item.count ?? item.qty ?? item.angle ?? item.deg ?? item.degrees ?? item.percent ?? item.pct ?? item.percentage ?? item.fraction ?? item.frac ?? item.size ?? item.weight ?? item.display ?? "";
+          let unit = item.unit || "";
+          if(!unit){
+            if(item.angle!==undefined || item.deg!==undefined || item.degrees!==undefined) unit="°";
+            else if(item.percent!==undefined || item.pct!==undefined || item.percentage!==undefined) unit="%";
+          }
+          const disp = item.display_value ?? item.value_label ?? (String(raw)==="?" ? "?" : (raw!=="" ? `${raw}${unit && !String(raw).includes(unit) ? unit : ""}` : ""));
+          return { label:String(lbl), rawVal:raw, val:parseNumVal(raw), disp, color:resolveColor(item.color||item.colour||item.fill||lbl, i), unit };
+        });
+      } else if(Array.isArray(sp.labels)){
+        const vals = sp.values || sp.angles || sp.degrees || sp.percentages || sp.percents || sp.counts || sp.fractions || [];
+        const unit = sp.angles||sp.degrees ? "°" : (sp.percentages||sp.percents ? "%" : (sp.unit||""));
+        out = sp.labels.map((lb,i)=>{
+          const raw = vals[i] ?? "";
+          const disp = raw!=="" ? `${raw}${unit && !String(raw).includes(unit) ? unit : ""}` : "";
+          return { label:String(lb), rawVal:raw, val:parseNumVal(raw), disp, color:resolveColor((sp.colors||[])[i]||lb,i), unit };
+        });
+      } else if(arr && typeof arr==="object"){
+        out = Object.entries(arr).map(([k,v],i)=>({ label:k, rawVal:v, val:parseNumVal(v), disp:String(v), color:resolveColor(k,i), unit:"" }));
+      }
+      // Handle missing ("?") value by computing remainder from 360 / 100 / 1
+      const knownSum = out.reduce((a,x)=>a+(isNaN(x.val)?0:x.val),0);
+      const missing = out.filter(x=>isNaN(x.val));
+      if(missing.length>0){
+        const hasDeg = out.some(x=>x.unit==="°") || knownSum > 100;
+        const hasFrac = out.every(x=>isNaN(x.val) || (x.val>0 && x.val<1));
+        const target = sp.total ? Number(sp.total) : (hasFrac ? 1 : (hasDeg ? 360 : 100));
+        const rem = Math.max(target * 0.1, target - knownSum);
+        missing.forEach(x=>{ x.val = rem / missing.length; if(!x.disp) x.disp="?"; });
+      }
+      return out.filter(x=>x.val>0);
+    }
+
+    function parseCartesianPoints(sp){
+      const raw = sp.points || sp.pts || sp.coords || sp.coordinates || sp.locations || sp.places || sp.markers || sp.items || sp.objects || [];
+      const pts = [];
+      if(Array.isArray(raw)){
+        raw.forEach((p,i)=>{
+          if(Array.isArray(p)){
+            if(p.length>=3 && typeof p[0]==="string") pts.push({label:p[0], x:Number(p[1]), y:Number(p[2]), color:resolveColor(null,i)});
+            else if(p.length>=2) pts.push({label:String.fromCharCode(65+i), x:Number(p[0]), y:Number(p[1]), color:resolveColor(null,i)});
+          } else if(p && typeof p==="object"){
+            const c = Array.isArray(p.coord) ? p.coord : (Array.isArray(p.pos) ? p.pos : (Array.isArray(p.xy) ? p.xy : null));
+            const x = Number(c ? c[0] : (p.x ?? p.col ?? p.mx ?? p.horizontal));
+            const y = Number(c ? c[1] : (p.y ?? p.row ?? p.my ?? p.vertical));
+            if(!isNaN(x) && !isNaN(y)){
+              const lb = p.label ?? p.name ?? p.id ?? p.text ?? p.bm ?? String.fromCharCode(65+i);
+              pts.push({ label:String(lb), x, y, color:resolveColor(p.color||p.colour,i) });
+            }
+          }
+        });
+      } else if(raw && typeof raw==="object"){
+        Object.entries(raw).forEach(([k,v],i)=>{
+          if(Array.isArray(v) && v.length>=2) pts.push({label:k, x:Number(v[0]), y:Number(v[1]), color:resolveColor(null,i)});
+          else if(v && typeof v==="object" && v.x!==undefined) pts.push({label:k, x:Number(v.x), y:Number(v.y), color:resolveColor(v.color,i)});
+        });
+      }
+      return pts;
+    }
+
+    function buildDiagramContent(q){
+      const { rawSvg, spec, img } = getDiagramSpec(q);
+      if(rawSvg) return { kind:"svg", html:rawSvg, legend:"" };
+      if(img && !spec) return { kind:"html", html:`<img src="${esc(img)}" alt="Rajah" style="max-width:100%;border-radius:10px;display:block;margin:0 auto;" onerror="this.style.display='none'"/>`, legend:"" };
+      if(!spec) return null;
+
+      const tp = inferDiagramType(spec);
+
+      // 1. CARTESIAN PLANE
+      if(/cartesian|coord|cartes/.test(tp)){
+        const pts = parseCartesianPoints(spec);
+        const maxPtX = pts.length ? Math.max(...pts.map(p=>p.x)) : 5;
+        const maxPtY = pts.length ? Math.max(...pts.map(p=>p.y)) : 5;
+        const mx = Math.max(Number(spec.maxX ?? spec.max_x ?? spec.x_max ?? spec.grid_x ?? spec.grid_size ?? spec.size ?? 0), maxPtX + 1, 5);
+        const my = Math.max(Number(spec.maxY ?? spec.max_y ?? spec.y_max ?? spec.grid_y ?? spec.grid_size ?? spec.size ?? 0), maxPtY + 1, 5);
+        const st = Math.max(20, Math.min(32, Math.floor(210 / Math.max(mx, my))));
+        const padL = 36, padB = 34, padT = 24, padR = 28;
+        const W = padL + mx * st + padR, H = padT + my * st + padB;
+        const hideCoords = spec.hide_coords || spec.show_coords===false || q?.skema_jawapan?.answer_key?.type==="coord";
+        let g = "";
         for(let i=0;i<=mx;i++){
-          const x=pad+i*st;
-          g+=`<line x1="${x}" y1="${pad}" x2="${x}" y2="${H-pad}" stroke="#E2E8F0"/>`;
-          g+=`<text x="${x}" y="${H-pad+14}" text-anchor="middle" font-size="10" fill="#475569">${i}</text>`;
+          const x = padL + i*st;
+          g += `<line x1="${x}" y1="${padT}" x2="${x}" y2="${H-padB}" stroke="#CBD5E1" stroke-width="1"/>`;
+          g += `<text x="${x}" y="${H-padB+14}" text-anchor="middle" font-size="10" font-weight="700" fill="#475569">${i}</text>`;
         }
         for(let j=0;j<=my;j++){
-          const y=H-pad-j*st;
-          g+=`<line x1="${pad}" y1="${y}" x2="${W-pad}" y2="${y}" stroke="#E2E8F0"/>`;
-          g+=`<text x="${pad-10}" y="${y+3}" text-anchor="end" font-size="10" fill="#475569">${j}</text>`;
+          const y = H - padB - j*st;
+          g += `<line x1="${padL}" y1="${y}" x2="${W-padR}" y2="${y}" stroke="#CBD5E1" stroke-width="1"/>`;
+          if(j>0) g += `<text x="${padL-8}" y="${y+3}" text-anchor="end" font-size="10" font-weight="700" fill="#475569">${j}</text>`;
         }
-        g+=`<line x1="${pad}" y1="${H-pad}" x2="${W-pad+10}" y2="${H-pad}" stroke="#0F172A" stroke-width="2"/>`;
-        g+=`<line x1="${pad}" y1="${H-pad}" x2="${pad}" y2="${pad-10}" stroke="#0F172A" stroke-width="2"/>`;
-        (sp.points||[]).forEach(p=>{
-          const cx=pad+p.x*st, cy=H-pad-p.y*st, col=p.color||"#0D9488";
-          const tip = sp.hide_coords ? `Titik ${p.label}` : `Titik ${p.label} (${p.x}, ${p.y})`;
-          g+=`<circle cx="${cx}" cy="${cy}" r="6" fill="${col}" stroke="#fff" stroke-width="2" data-tip="${esc(tip)}" style="cursor:pointer"/>`;
-          g+=`<text x="${cx+8}" y="${cy-6}" font-size="12" font-weight="800" fill="${col}" data-tip="${esc(tip)}">${esc(p.label)}</text>`;
+        // Axes + Arrows
+        g += `<line x1="${padL}" y1="${H-padB}" x2="${W-padR+12}" y2="${H-padB}" stroke="#0F172A" stroke-width="2.2"/>`;
+        g += `<polygon points="${W-padR+14},${H-padB} ${W-padR+7},${H-padB-4} ${W-padR+7},${H-padB+4}" fill="#0F172A"/>`;
+        g += `<text x="${W-padR+14}" y="${H-padB+14}" font-size="11" font-weight="900" fill="#0F172A">${esc(spec.x_label||"x")}</text>`;
+        g += `<line x1="${padL}" y1="${H-padB}" x2="${padL}" y2="${padT-12}" stroke="#0F172A" stroke-width="2.2"/>`;
+        g += `<polygon points="${padL},${padT-14} ${padL-4},${padT-7} ${padL+4},${padT-7}" fill="#0F172A"/>`;
+        g += `<text x="${padL-12}" y="${padT-8}" font-size="11" font-weight="900" fill="#0F172A">${esc(spec.y_label||"y")}</text>`;
+        g += `<text x="${padL-10}" y="${H-padB+12}" font-size="10" font-weight="800" fill="#0F172A">O</text>`;
+        // Optional lines/segments
+        const segs = spec.lines || spec.segments || spec.edges || [];
+        if(Array.isArray(segs)){
+          segs.forEach(sg=>{
+            let p1, p2;
+            if(Array.isArray(sg) && sg.length===2){
+              p1 = typeof sg[0]==="string" ? pts.find(p=>p.label===sg[0]) : {x:sg[0][0],y:sg[0][1]};
+              p2 = typeof sg[1]==="string" ? pts.find(p=>p.label===sg[1]) : {x:sg[1][0],y:sg[1][1]};
+            } else if(sg && sg.from && sg.to){
+              p1 = pts.find(p=>p.label===sg.from); p2 = pts.find(p=>p.label===sg.to);
+            }
+            if(p1 && p2){
+              g += `<line x1="${padL+p1.x*st}" y1="${H-padB-p1.y*st}" x2="${padL+p2.x*st}" y2="${H-padB-p2.y*st}" stroke="#0D9488" stroke-width="2" stroke-dasharray="4,3"/>`;
+            }
+          });
+        }
+        // Points
+        pts.forEach(p=>{
+          const cx = padL + p.x*st, cy = H - padB - p.y*st;
+          const tip = hideCoords ? `Titik ${p.label}` : `${p.label} (${p.x}, ${p.y})`;
+          const lx = p.x >= mx-1 ? cx - 10 : cx + 8;
+          const anchor = p.x >= mx-1 ? "end" : "start";
+          g += `<circle cx="${cx}" cy="${cy}" r="5.5" fill="${p.color}" stroke="#fff" stroke-width="2" data-tip="${esc(tip)}" style="cursor:pointer"/>`;
+          g += `<text x="${lx}" y="${cy-6}" text-anchor="${anchor}" font-size="11" font-weight="800" fill="${p.color}" data-tip="${esc(tip)}" style="cursor:pointer">${esc(p.label)}</text>`;
         });
-        return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${g}</svg>`;
+        const leg = spec.scale ? `<span class="bdg b-teal">Skala: ${esc(spec.scale)}</span>` : (spec.title ? `<span class="bdg b-mut">${esc(spec.title)}</span>` : "");
+        return { kind:"svg", html:`<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${g}</svg>`, legend:leg };
       }
 
-      if(sp.type==="pie_chart" && Array.isArray(sp.slices)){
-        const tot=sp.slices.reduce((a,x)=>a+Number(x.value||x.angle||0),0)||100;
-        const cols=["#0D9488","#3B82F6","#F59E0B","#8B5CF6","#EC4899","#10B981"];
-        let ang=0, p="";
-        sp.slices.forEach((s,i)=>{
-          const v=Number(s.value||s.angle||0), d=(v/tot)*360, c=s.color||cols[i%cols.length];
-          const r1=(ang-90)*Math.PI/180, r2=(ang+d-90)*Math.PI/180, rm=(ang+d/2-90)*Math.PI/180;
-          const x1=110+82*Math.cos(r1), y1=110+82*Math.sin(r1), x2=110+82*Math.cos(r2), y2=110+82*Math.sin(r2);
-          const lx=110+52*Math.cos(rm), ly=110+52*Math.sin(rm);
-          const pct=Math.round((v/tot)*100);
-          p+=`<path d="M110,110 L${x1.toFixed(1)},${y1.toFixed(1)} A82,82 0 ${d>180?1:0},1 ${x2.toFixed(1)},${y2.toFixed(1)} Z" fill="${c}" stroke="#fff" stroke-width="2" data-tip="${esc(s.label)}: ${v} (${pct}%)" style="cursor:pointer"/>`;
-          p+=`<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" font-size="10" font-weight="800" fill="#fff" pointer-events="none">${esc(s.label)}</text>`;
-          ang+=d;
-        });
-        return `<svg width="220" height="220" viewBox="0 0 220 220">${p}</svg>`;
+      // 2. PIE CHART (Polymorphic)
+      if(/pie|carta_pai|circle_graph/.test(tp)){
+        const items = parsePieItems(spec);
+        if(items.length){
+          const tot = items.reduce((a,x)=>a+x.val,0) || 100;
+          let ang = 0, p = "", leg = "";
+          items.forEach(s=>{
+            const d = (s.val / tot) * 360;
+            const pct = Math.round((s.val / tot) * 100);
+            const r1 = (ang - 90)*Math.PI/180, r2 = (ang + d - 90)*Math.PI/180, rm = (ang + d/2 - 90)*Math.PI/180;
+            const x1 = 115 + 88*Math.cos(r1), y1 = 115 + 88*Math.sin(r1);
+            const x2 = 115 + 88*Math.cos(r2), y2 = 115 + 88*Math.sin(r2);
+            const lx = 115 + 54*Math.cos(rm), ly = 115 + 54*Math.sin(rm);
+            const valLabel = s.disp || `${pct}%`;
+            const tip = `${s.label}: ${valLabel}`;
+            if(d >= 359.5){
+              p += `<circle cx="115" cy="115" r="88" fill="${s.color}" data-tip="${esc(tip)}" style="cursor:pointer"/>`;
+            } else {
+              p += `<path d="M115,115 L${x1.toFixed(1)},${y1.toFixed(1)} A88,88 0 ${d>180?1:0},1 ${x2.toFixed(1)},${y2.toFixed(1)} Z" fill="${s.color}" stroke="#fff" stroke-width="2" data-tip="${esc(tip)}" style="cursor:pointer"/>`;
+            }
+            if(d >= 26){
+              p += `<text x="${lx.toFixed(1)}" y="${(ly-2).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="800" fill="#fff" pointer-events="none">${esc(s.label.slice(0,11))}</text>`;
+              p += `<text x="${lx.toFixed(1)}" y="${(ly+10).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="900" fill="#FEF08A" pointer-events="none">${esc(valLabel)}</text>`;
+            }
+            leg += `<span class="bdg b-mut"><span style="width:9px;height:9px;border-radius:50%;background:${s.color};display:inline-block"></span>${esc(s.label)} (${esc(valLabel)})</span>`;
+            ang += d;
+          });
+          if(spec.title) leg = `<span class="bdg b-teal">${esc(spec.title)}</span>` + leg;
+          return { kind:"svg", html:`<svg width="230" height="230" viewBox="0 0 230 230">${p}</svg>`, legend:leg };
+        }
       }
 
-      if(sp.type==="spinner" && Array.isArray(sp.sectors)){
-        const n=sp.sectors.length, d=360/n; let p="";
-        sp.sectors.forEach((s,i)=>{
-          const r1=(i*d-90)*Math.PI/180, r2=((i+1)*d-90)*Math.PI/180, rm=((i+.5)*d-90)*Math.PI/180;
-          const x1=110+80*Math.cos(r1), y1=110+80*Math.sin(r1), x2=110+80*Math.cos(r2), y2=110+80*Math.sin(r2);
-          const lx=110+48*Math.cos(rm), ly=110+48*Math.sin(rm);
-          p+=`<path d="M110,110 L${x1.toFixed(1)},${y1.toFixed(1)} A80,80 0 ${d>180?1:0},1 ${x2.toFixed(1)},${y2.toFixed(1)} Z" fill="${s.color||'#0D9488'}" stroke="#fff" stroke-width="2" data-tip="Sektor ${i+1}: ${esc(s.label)}" style="cursor:pointer"/>`;
-          p+=`<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" font-size="11" font-weight="800" fill="#fff" pointer-events="none">${esc(s.label)}</text>`;
-        });
-        p+=`<line x1="110" y1="110" x2="110" y2="42" stroke="#0F172A" stroke-width="4" stroke-linecap="round"/><circle cx="110" cy="110" r="7" fill="#0F172A"/>`;
-        return `<svg width="220" height="220" viewBox="0 0 220 220">${p}</svg>`;
+      // 3. SPINNER / WHEEL
+      if(/spinner|wheel|roda/.test(tp)){
+        let rawSec = spec.sectors || spec.slices || spec.parts || spec.segments || spec.items || spec.labels || spec.colors || [];
+        let secs = [];
+        if(Array.isArray(rawSec)){
+          rawSec.forEach((s,i)=>{
+            if(typeof s==="string" || typeof s==="number"){
+              secs.push({ label:String(s), color:resolveColor(s,i) });
+            } else if(s && typeof s==="object"){
+              const cnt = Math.max(1, Number(s.count ?? s.qty ?? 1));
+              const lb = String(s.label ?? s.name ?? s.text ?? s.value ?? (i+1));
+              const col = resolveColor(s.color||s.colour||lb, i);
+              for(let k=0;k<cnt;k++) secs.push({ label:lb, color:col });
+            }
+          });
+        }
+        if(secs.length){
+          const n = secs.length, d = 360/n; let p = "";
+          secs.forEach((s,i)=>{
+            const r1=(i*d-90)*Math.PI/180, r2=((i+1)*d-90)*Math.PI/180, rm=((i+.5)*d-90)*Math.PI/180;
+            const x1=110+84*Math.cos(r1), y1=110+84*Math.sin(r1), x2=110+84*Math.cos(r2), y2=110+84*Math.sin(r2);
+            const lx=110+52*Math.cos(rm), ly=110+52*Math.sin(rm);
+            p+=`<path d="M110,110 L${x1.toFixed(1)},${y1.toFixed(1)} A84,84 0 ${d>180?1:0},1 ${x2.toFixed(1)},${y2.toFixed(1)} Z" fill="${s.color}" stroke="#fff" stroke-width="2" data-tip="Sektor ${i+1}: ${esc(s.label)}" style="cursor:pointer"/>`;
+            p+=`<text x="${lx.toFixed(1)}" y="${(ly+4).toFixed(1)}" text-anchor="middle" font-size="${n>8?9:11}" font-weight="800" fill="#fff" pointer-events="none">${esc(s.label.slice(0,9))}</text>`;
+          });
+          p+=`<circle cx="110" cy="110" r="84" fill="none" stroke="#0F172A" stroke-width="2.5"/>`;
+          p+=`<line x1="110" y1="110" x2="110" y2="38" stroke="#0F172A" stroke-width="4.5" stroke-linecap="round"/><polygon points="110,28 103,44 117,44" fill="#0F172A"/><circle cx="110" cy="110" r="7" fill="#0F172A" stroke="#fff" stroke-width="2"/>`;
+          return { kind:"svg", html:`<svg width="220" height="220" viewBox="0 0 220 220">${p}</svg>`, legend:`<span class="bdg b-teal">${n} sektor</span>` };
+        }
       }
 
-      if(sp.type==="regular_polygon"){
-        const n=Number(sp.sides||6), R=74, pts=[];
-        for(let i=0;i<n;i++){ const a=(i*2*Math.PI/n)-Math.PI/2; pts.push([110+R*Math.cos(a),110+R*Math.sin(a)]); }
-        const pStr=pts.map(p=>p.map(v=>v.toFixed(1)).join(",")).join(" ");
-        const dots=pts.map((p,i)=>`<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="4" fill="#0F766E" data-tip="Bucu ${i+1} · ${n} sisi sekata" style="cursor:pointer"/>`).join("");
-        return `<svg width="220" height="220" viewBox="0 0 220 220"><polygon points="${pStr}" fill="#CCFBF1" stroke="#0F766E" stroke-width="3" data-tip="${esc(sp.name||`Poligon ${n} sisi`)} (${esc(sp.side_label||'')})" style="cursor:pointer"/>${dots}<text x="110" y="114" text-anchor="middle" font-size="12" font-weight="800" fill="#0F766E">${esc(sp.side_label||"")}</text></svg>`;
+      // 4. BAG / MARBLES / CARDS / BOX
+      if(/bag|marble|card|ball|box|jar|bead|guli|kad|beg/.test(tp)){
+        const isCard = /card|kad/.test(tp) || Array.isArray(spec.cards);
+        const raw = spec.items || spec.marbles || spec.cards || spec.balls || spec.beads || spec.contents || spec.letters || spec.numbers || [];
+        const tokens = [];
+        const legMap = {};
+        if(Array.isArray(raw)){
+          raw.forEach((it,i)=>{
+            if(typeof it==="string" || typeof it==="number"){
+              const lb=String(it); tokens.push({ label:lb, color:resolveColor(lb,i) });
+              legMap[lb] = (legMap[lb]||0) + 1;
+            } else if(it && typeof it==="object"){
+              const cnt = Math.min(20, Math.max(1, Number(it.count ?? it.qty ?? it.value ?? 1)));
+              const lb = String(it.label ?? it.name ?? it.color ?? it.letter ?? it.number ?? (i+1));
+              const col = resolveColor(it.color||it.colour||lb, i);
+              legMap[lb] = (legMap[lb]||0) + Number(it.count ?? it.qty ?? 1);
+              for(let k=0;k<cnt;k++) tokens.push({ label:lb, color:col });
+            }
+          });
+        } else if(raw && typeof raw==="object"){
+          Object.entries(raw).forEach(([k,v],i)=>{
+            const cnt = Math.min(20, Math.max(1, Number(v)||1));
+            legMap[k] = Number(v)||1;
+            for(let j=0;j<cnt;j++) tokens.push({ label:k, color:resolveColor(k,i) });
+          });
+        }
+        if(tokens.length){
+          const cols = Math.min(6, Math.max(3, Math.ceil(Math.sqrt(tokens.length*1.5))));
+          const rows = Math.ceil(tokens.length / cols);
+          const cell = isCard ? 46 : 36;
+          const W = Math.max(220, cols*cell + 40), H = Math.max(130, rows*cell + 54);
+          let g = isCard
+            ? `<rect x="10" y="10" width="${W-20}" height="${H-20}" rx="14" fill="#F8FAFC" stroke="#94A3B8" stroke-width="2" stroke-dasharray="6,4"/>`
+            : `<path d="M36,24 L${W-36},24 L${W-14},${H-14} Q${W/2},${H+4} 14,${H-14} Z" fill="#FFFBEB" stroke="#D97706" stroke-width="2.5"/><path d="M52,10 L${W-52},10 L${W-38},26 L38,26 Z" fill="#FDE68A" stroke="#D97706" stroke-width="2"/>`;
+          tokens.forEach((tk,i)=>{
+            const r = Math.floor(i/cols), c = i%cols;
+            const cx = (W - cols*cell)/2 + c*cell + cell/2;
+            const cy = 42 + r*cell + cell/2;
+            if(isCard){
+              g += `<rect x="${cx-18}" y="${cy-16}" width="36" height="32" rx="7" fill="#fff" stroke="${tk.color}" stroke-width="2.2" data-tip="Kad: ${esc(tk.label)}" style="cursor:pointer"/>`;
+              g += `<text x="${cx}" y="${cy+5}" text-anchor="middle" font-size="13" font-weight="900" fill="#0F172A" pointer-events="none">${esc(tk.label.slice(0,4))}</text>`;
+            } else {
+              g += `<circle cx="${cx}" cy="${cy}" r="13" fill="${tk.color}" stroke="#fff" stroke-width="2" data-tip="${esc(tk.label)}" style="cursor:pointer"/>`;
+              g += `<text x="${cx}" y="${cy+4}" text-anchor="middle" font-size="9" font-weight="800" fill="#fff" pointer-events="none">${esc(tk.label.slice(0,2).toUpperCase())}</text>`;
+            }
+          });
+          const leg = Object.entries(legMap).map(([k,v])=>`<span class="bdg b-mut">${esc(k)}: ${v}</span>`).join("");
+          return { kind:"svg", html:`<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${g}</svg>`, legend:leg };
+        }
       }
 
-      if(sp.type==="bar_chart" && Array.isArray(sp.bars)){
-        const mx=Math.max(...sp.bars.map(b=>Number(b.value||0)),1), W=Math.max(240,sp.bars.length*56+40);
-        let b="";
-        sp.bars.forEach((x,i)=>{
-          const h=(Number(x.value||0)/mx)*120, px=28+i*54, py=150-h;
-          b+=`<rect x="${px}" y="${py}" width="34" height="${h}" rx="5" fill="#0D9488" data-tip="${esc(x.label)}: ${x.value}" style="cursor:pointer"/><text x="${px+17}" y="${py-5}" text-anchor="middle" font-size="11" font-weight="800" fill="#0F172A">${x.value}</text><text x="${px+17}" y="166" text-anchor="middle" font-size="10" fill="#475569">${esc(x.label)}</text>`;
-        });
-        return `<svg width="${W}" height="180" viewBox="0 0 ${W} 180"><line x1="16" y1="150" x2="${W-10}" y2="150" stroke="#94A3B8" stroke-width="2"/>${b}</svg>`;
+      // 5. BAR CHART / PICTOGRAPH / LINE CHART
+      if(/bar|graf|picto|line_chart|line_graph|histogram/.test(tp)){
+        let bars = [];
+        const raw = spec.bars || spec.data || spec.items || spec.series || null;
+        if(Array.isArray(raw)){
+          bars = raw.map((b,i)=>typeof b==="object"
+            ? { label:String(b.label??b.name??b.x??b.category??(i+1)), value:parseNumVal(b.value??b.val??b.y??b.count??0), color:resolveColor(b.color,i) }
+            : { label:String(i+1), value:parseNumVal(b), color:resolveColor(null,i) });
+        } else if(Array.isArray(spec.labels) && Array.isArray(spec.values)){
+          bars = spec.labels.map((lb,i)=>({ label:String(lb), value:parseNumVal(spec.values[i]), color:resolveColor((spec.colors||[])[i],i) }));
+        }
+        if(bars.length){
+          const mx = Math.max(...bars.map(b=>isNaN(b.value)?0:b.value), 1);
+          const W = Math.max(250, bars.length*56 + 50), H = 190;
+          let g = `<line x1="32" y1="20" x2="32" y2="152" stroke="#64748B" stroke-width="2"/><line x1="32" y1="152" x2="${W-12}" y2="152" stroke="#64748B" stroke-width="2"/>`;
+          if(/line/.test(tp)){
+            const ptsStr = bars.map((b,i)=>`${54+i*52},${152 - ((b.value||0)/mx)*118}`).join(" ");
+            g += `<polyline points="${ptsStr}" fill="none" stroke="#0D9488" stroke-width="3"/>`;
+            bars.forEach((b,i)=>{
+              const px=54+i*52, py=152-((b.value||0)/mx)*118;
+              g += `<circle cx="${px}" cy="${py}" r="5" fill="#0F766E" stroke="#fff" stroke-width="2" data-tip="${esc(b.label)}: ${b.value}" style="cursor:pointer"/>`;
+              g += `<text x="${px}" y="${py-8}" text-anchor="middle" font-size="10" font-weight="800" fill="#0F172A">${b.value}</text>`;
+              g += `<text x="${px}" y="168" text-anchor="middle" font-size="10" fill="#475569">${esc(b.label.slice(0,8))}</text>`;
+            });
+          } else {
+            bars.forEach((b,i)=>{
+              const h = ((b.value||0)/mx)*118, px = 42 + i*52, py = 152 - h;
+              g += `<rect x="${px}" y="${py}" width="32" height="${h}" rx="5" fill="${b.color}" data-tip="${esc(b.label)}: ${b.value}" style="cursor:pointer"/>`;
+              g += `<text x="${px+16}" y="${py-5}" text-anchor="middle" font-size="10" font-weight="800" fill="#0F172A">${b.value}</text>`;
+              g += `<text x="${px+16}" y="168" text-anchor="middle" font-size="10" fill="#475569">${esc(b.label.slice(0,8))}</text>`;
+            });
+          }
+          const leg = spec.title ? `<span class="bdg b-teal">${esc(spec.title)}</span>` : "";
+          return { kind:"svg", html:`<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${g}</svg>`, legend:leg };
+        }
       }
-      return "";
+
+      // 6. REGULAR / INCOMPLETE POLYGONS
+      if(/polygon|poligon/.test(tp)){
+        const n = Math.max(3, Math.min(12, Number(spec.sides ?? spec.n_sides ?? spec.n ?? 6)));
+        const R = 74, pts = [];
+        for(let i=0;i<n;i++){ const a=(i*2*Math.PI/n)-Math.PI/2; pts.push([115+R*Math.cos(a),115+R*Math.sin(a)]); }
+        const isInc = /incomplete/.test(tp) || spec.incomplete;
+        let g = "";
+        if(isInc){
+          const drawn = Math.max(2, Number(spec.drawn_sides || Math.ceil(n/2)));
+          for(let i=0;i<n;i++){
+            const p1=pts[i], p2=pts[(i+1)%n], solid = i < drawn;
+            g += `<line x1="${p1[0].toFixed(1)}" y1="${p1[1].toFixed(1)}" x2="${p2[0].toFixed(1)}" y2="${p2[1].toFixed(1)}" stroke="${solid?"#0F766E":"#94A3B8"}" stroke-width="${solid?3:2}" ${solid?"":'stroke-dasharray="5,4"'}/>`;
+          }
+        } else {
+          const pStr = pts.map(p=>p.map(v=>v.toFixed(1)).join(",")).join(" ");
+          g += `<polygon points="${pStr}" fill="#CCFBF1" stroke="#0F766E" stroke-width="3" data-tip="${esc(spec.name||`Poligon ${n} sisi`)} (${esc(spec.side_label||spec.side_length||'')})" style="cursor:pointer"/>`;
+        }
+        pts.forEach((p,i)=>{ g += `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="4" fill="#0F766E" data-tip="Bucu ${i+1} · ${n} sisi" style="cursor:pointer"/>`; });
+        const sideLbl = spec.side_label || (spec.side_length ? `${spec.side_length} ${spec.unit||"cm"}` : "");
+        const angLbl = spec.angle_label || (spec.interior_angle ? `${spec.interior_angle}°` : "");
+        if(sideLbl) g += `<text x="115" y="114" text-anchor="middle" font-size="12" font-weight="900" fill="#0F766E">${esc(sideLbl)}</text>`;
+        if(angLbl) g += `<text x="115" y="132" text-anchor="middle" font-size="11" font-weight="800" fill="#2563EB">∠ ${esc(angLbl)}</text>`;
+        return { kind:"svg", html:`<svg width="230" height="230" viewBox="0 0 230 230">${g}</svg>`, legend:`<span class="bdg b-teal">${esc(spec.name||`Poligon ${n} sisi`)}</span>` };
+      }
+
+      // 7. GRID SHAPES / RECTANGLES / SQUARES / TRIANGLES / COMPOSITE
+      if(/grid|rect|square|triang|composite|segi/.test(tp)){
+        if(/grid/.test(tp) || (spec.cols && spec.rows && !spec.width_label)){
+          const cols = Math.min(12, Math.max(3, Number(spec.cols || spec.grid_w || 8)));
+          const rows = Math.min(10, Math.max(3, Number(spec.rows || spec.grid_h || 6)));
+          const sw = Math.min(cols-1, Number(spec.shape_w || spec.width || 4));
+          const sh = Math.min(rows-1, Number(spec.shape_h || spec.height || (/square/.test(tp)?sw:3)));
+          const cs = 24, W = cols*cs + 24, H = rows*cs + 24;
+          let g = "";
+          for(let r=0;r<=rows;r++) g += `<line x1="12" y1="${12+r*cs}" x2="${12+cols*cs}" y2="${12+r*cs}" stroke="#CBD5E1"/>`;
+          for(let c=0;c<=cols;c++) g += `<line x1="${12+c*cs}" y1="12" x2="${12+c*cs}" y2="${12+rows*cs}" stroke="#CBD5E1"/>`;
+          const ox = 12 + Math.floor((cols-sw)/2)*cs, oy = 12 + Math.floor((rows-sh)/2)*cs;
+          g += `<rect x="${ox}" y="${oy}" width="${sw*cs}" height="${sh*cs}" fill="rgba(13,148,136,.24)" stroke="#0F766E" stroke-width="2.5" data-tip="${sw} × ${sh} unit" style="cursor:pointer"/>`;
+          return { kind:"svg", html:`<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${g}</svg>`, legend:`<span class="bdg b-teal">1 petak = ${esc(spec.unit||"1 cm")}</span>` };
+        }
+        if(/triang/.test(tp)){
+          const bLbl = spec.base_label || (spec.base ? `${spec.base} ${spec.unit||"cm"}` : "");
+          const hLbl = spec.height_label || (spec.height ? `${spec.height} ${spec.unit||"cm"}` : "");
+          let g = `<polygon points="40,165 210,165 125,32" fill="#CCFBF1" stroke="#0F766E" stroke-width="3" data-tip="Segi tiga" style="cursor:pointer"/>`;
+          if(hLbl) g += `<line x1="125" y1="32" x2="125" y2="165" stroke="#EF4444" stroke-width="2" stroke-dasharray="4,3"/><text x="132" y="105" font-size="11" font-weight="800" fill="#DC2626">${esc(hLbl)}</text>`;
+          if(bLbl) g += `<text x="125" y="184" text-anchor="middle" font-size="12" font-weight="800" fill="#0F766E">${esc(bLbl)}</text>`;
+          return { kind:"svg", html:`<svg width="250" height="196" viewBox="0 0 250 196">${g}</svg>`, legend:"" };
+        }
+        const wLbl = spec.width_label || spec.length_label || (spec.length||spec.width ? `${spec.length||spec.width} ${spec.unit||"cm"}` : "");
+        const hLbl = spec.height_label || spec.breadth_label || (spec.height||spec.breadth ? `${spec.height||spec.breadth} ${spec.unit||"cm"}` : "");
+        const isSq = /square/.test(tp);
+        const rw = isSq ? 120 : 170, rh = 110;
+        let g = `<rect x="40" y="34" width="${rw}" height="${rh}" fill="#CCFBF1" stroke="#0F766E" stroke-width="3" data-tip="${esc(spec.name||"Rajah")}" style="cursor:pointer"/>`;
+        if(/composite/.test(tp)){
+          g += `<rect x="${40+rw}" y="74" width="70" height="70" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="3" data-tip="Bahagian 2" style="cursor:pointer"/>`;
+        }
+        if(wLbl) g += `<text x="${40+rw/2}" y="24" text-anchor="middle" font-size="12" font-weight="800" fill="#0F766E">${esc(wLbl)}</text>`;
+        if(hLbl) g += `<text x="28" y="${34+rh/2}" text-anchor="end" font-size="12" font-weight="800" fill="#0F766E">${esc(hLbl)}</text>`;
+        return { kind:"svg", html:`<svg width="300" height="175" viewBox="0 0 300 175">${g}</svg>`, legend:"" };
+      }
+
+      // 8. CIRCLES (circle_part, circle_row, circle_in_rect)
+      if(/circle|bulatan|semicircle|quadrant/.test(tp)){
+        if(/row/.test(tp)){
+          const cnt = Math.min(6, Math.max(2, Number(spec.count || 3)));
+          const r = 34, W = cnt*r*2 + 40, H = 130;
+          let g = "";
+          for(let i=0;i<cnt;i++){
+            const cx = 20 + r + i*r*2;
+            g += `<circle cx="${cx}" cy="58" r="${r}" fill="#CCFBF1" stroke="#0F766E" stroke-width="2.5" data-tip="Bulatan ${i+1}" style="cursor:pointer"/><circle cx="${cx}" cy="58" r="3" fill="#0F766E"/>`;
+          }
+          const lbl = spec.total_length || spec.label || (spec.diameter ? `d = ${spec.diameter} cm` : (spec.radius ? `j = ${spec.radius} cm` : ""));
+          if(lbl) g += `<line x1="20" y1="106" x2="${W-20}" y2="106" stroke="#0F172A" stroke-width="2"/><text x="${W/2}" y="122" text-anchor="middle" font-size="12" font-weight="800" fill="#0F172A">${esc(lbl)}</text>`;
+          return { kind:"svg", html:`<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${g}</svg>`, legend:"" };
+        }
+        if(/in_rect/.test(tp)){
+          const cnt = Math.min(4, Math.max(1, Number(spec.count || 2)));
+          const r = 40, rw = cnt*r*2, rh = r*2, W = rw + 70, H = rh + 60;
+          let g = `<rect x="35" y="25" width="${rw}" height="${rh}" fill="#F8FAFC" stroke="#0F172A" stroke-width="2.5"/>`;
+          for(let i=0;i<cnt;i++) g += `<circle cx="${35+r+i*r*2}" cy="${25+r}" r="${r}" fill="#CCFBF1" stroke="#0F766E" stroke-width="2.5"/>`;
+          if(spec.width_label || spec.length) g += `<text x="${35+rw/2}" y="18" text-anchor="middle" font-size="12" font-weight="800" fill="#0F172A">${esc(spec.width_label||`${spec.length} cm`)}</text>`;
+          if(spec.height_label || spec.width) g += `<text x="${35+rw+8}" y="${25+r+4}" font-size="12" font-weight="800" fill="#0F172A">${esc(spec.height_label||`${spec.width} cm`)}</text>`;
+          return { kind:"svg", html:`<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${g}</svg>`, legend:"" };
+        }
+        const part = String(spec.part || spec.highlight || "radius").toLowerCase();
+        const r = 76;
+        let g = `<circle cx="115" cy="110" r="${r}" fill="#F0FDFA" stroke="${/circum|lilit/.test(part)?"#EF4444":"#0F766E"}" stroke-width="${/circum|lilit/.test(part)?4:2.5}"/>`;
+        g += `<circle cx="115" cy="110" r="4" fill="#0F172A" data-tip="Pusat bulatan (O)" style="cursor:pointer"/><text x="108" y="126" font-size="11" font-weight="900" fill="#0F172A">O</text>`;
+        if(/diam/.test(part)){
+          g += `<line x1="${115-r}" y1="110" x2="${115+r}" y2="110" stroke="#EF4444" stroke-width="3.5" data-tip="Diameter" style="cursor:pointer"/>`;
+        } else if(/chord|perentas/.test(part)){
+          g += `<line x1="65" y1="54" x2="185" y2="85" stroke="#EF4444" stroke-width="3.5" data-tip="Perentas / Chord" style="cursor:pointer"/>`;
+        } else {
+          g += `<line x1="115" y1="110" x2="${115+r}" y2="110" stroke="#EF4444" stroke-width="3.5" data-tip="Jejari / Radius" style="cursor:pointer"/>`;
+        }
+        const lbl = spec.label || (spec.radius ? `j = ${spec.radius} ${spec.unit||"cm"}` : (spec.diameter ? `d = ${spec.diameter} ${spec.unit||"cm"}` : ""));
+        if(lbl) g += `<text x="150" y="102" text-anchor="middle" font-size="11" font-weight="900" fill="#DC2626">${esc(lbl)}</text>`;
+        return { kind:"svg", html:`<svg width="230" height="220" viewBox="0 0 230 220">${g}</svg>`, legend:"" };
+      }
+
+      // 9. ANGLE / PROTRACTOR
+      if(/angle|sudut|protractor/.test(tp)){
+        const deg = Math.max(10, Math.min(175, Number(spec.angle ?? spec.degrees ?? spec.deg ?? 60)));
+        const rad = -deg * Math.PI / 180;
+        const x2 = 55 + 130*Math.cos(rad), y2 = 155 + 130*Math.sin(rad);
+        const ax = 55 + 42*Math.cos(rad), ay = 155 + 42*Math.sin(rad);
+        const lbl = spec.label ?? `${deg}°`;
+        let g = `<line x1="55" y1="155" x2="195" y2="155" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>`;
+        g += `<line x1="55" y1="155" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#0F172A" stroke-width="3" stroke-linecap="round"/>`;
+        g += `<path d="M97,155 A42,42 0 0,0 ${ax.toFixed(1)},${ay.toFixed(1)}" fill="rgba(13,148,136,.2)" stroke="#0D9488" stroke-width="2.5"/>`;
+        g += `<text x="${(55+58*Math.cos(rad/2)).toFixed(1)}" y="${(155+58*Math.sin(rad/2)).toFixed(1)}" font-size="12" font-weight="900" fill="#0F766E">${esc(lbl)}</text>`;
+        return { kind:"svg", html:`<svg width="230" height="185" viewBox="0 0 230 185">${g}</svg>`, legend:"" };
+      }
+
+      // 10. ANALOG CLOCK
+      if(/clock|jam/.test(tp)){
+        const hr = Number(spec.hour ?? spec.hours ?? spec.h ?? 3);
+        const mn = Number(spec.minute ?? spec.minutes ?? spec.m ?? 0);
+        const hAng = (((hr%12) + mn/60)*30 - 90)*Math.PI/180, mAng = (mn*6 - 90)*Math.PI/180;
+        let g = `<circle cx="105" cy="105" r="88" fill="#fff" stroke="#0F766E" stroke-width="4"/>`;
+        for(let i=1;i<=12;i++){
+          const a=(i*30-90)*Math.PI/180;
+          g += `<text x="${(105+70*Math.cos(a)).toFixed(1)}" y="${(109+70*Math.sin(a)).toFixed(1)}" text-anchor="middle" font-size="13" font-weight="800" fill="#0F172A">${i}</text>`;
+        }
+        g += `<line x1="105" y1="105" x2="${(105+46*Math.cos(hAng)).toFixed(1)}" y2="${(105+46*Math.sin(hAng)).toFixed(1)}" stroke="#0F172A" stroke-width="5" stroke-linecap="round"/>`;
+        g += `<line x1="105" y1="105" x2="${(105+66*Math.cos(mAng)).toFixed(1)}" y2="${(105+66*Math.sin(mAng)).toFixed(1)}" stroke="#0D9488" stroke-width="3.5" stroke-linecap="round"/>`;
+        g += `<circle cx="105" cy="105" r="5" fill="#EF4444"/>`;
+        return { kind:"svg", html:`<svg width="210" height="210" viewBox="0 0 210 210">${g}</svg>`, legend:"" };
+      }
+
+      // 11. FRACTION BAR / NUMBER LINE / CUBOID
+      if(/fraction|pecahan/.test(tp)){
+        const den = Math.max(2, Number(spec.denominator ?? spec.total ?? spec.parts ?? 4));
+        const num = Math.max(0, Math.min(den, Number(spec.numerator ?? spec.shaded ?? 1)));
+        const cw = Math.min(40, Math.floor(240/den)), W = den*cw + 24;
+        let g = "";
+        for(let i=0;i<den;i++) g += `<rect x="${12+i*cw}" y="20" width="${cw}" height="46" fill="${i<num?"#14B8A6":"#F8FAFC"}" stroke="#0F766E" stroke-width="2" data-tip="Bahagian ${i+1}/${den}" style="cursor:pointer"/>`;
+        return { kind:"svg", html:`<svg width="${W}" height="86" viewBox="0 0 ${W} 86">${g}</svg>`, legend:`<span class="bdg b-teal">${num} / ${den}</span>` };
+      }
+      if(/cuboid|cube|kuboid|kubus|prism/.test(tp)){
+        let g = `<polygon points="45,70 155,70 190,40 80,40" fill="#CCFBF1" stroke="#0F766E" stroke-width="2.2"/>`;
+        g += `<rect x="45" y="70" width="110" height="80" fill="#99F6E4" stroke="#0F766E" stroke-width="2.2"/>`;
+        g += `<polygon points="155,70 190,40 190,120 155,150" fill="#5EEAD4" stroke="#0F766E" stroke-width="2.2"/>`;
+        const u = spec.unit || "cm";
+        if(spec.length||spec.l) g += `<text x="100" y="168" text-anchor="middle" font-size="12" font-weight="800" fill="#0F172A">${esc(spec.length||spec.l)} ${u}</text>`;
+        if(spec.width||spec.w) g += `<text x="184" y="148" font-size="12" font-weight="800" fill="#0F172A">${esc(spec.width||spec.w)} ${u}</text>`;
+        if(spec.height||spec.h) g += `<text x="36" y="114" text-anchor="end" font-size="12" font-weight="800" fill="#0F172A">${esc(spec.height||spec.h)} ${u}</text>`;
+        return { kind:"svg", html:`<svg width="240" height="184" viewBox="0 0 240 184">${g}</svg>`, legend:"" };
+      }
+
+      // 12. TABLES & TICK TABLES
+      if(/table|jadual|tick|tally/.test(tp) || Array.isArray(spec.rows)){
+        const headers = spec.headers || spec.columns || [];
+        const rows = spec.rows || spec.data || spec.items || [];
+        let th = headers.length ? `<thead><tr>${headers.map(h=>`<th>${esc(h)}</th>`).join("")}</tr></thead>` : "";
+        let tb = rows.map(r=>{
+          if(Array.isArray(r)) return `<tr>${r.map(c=>`<td>${c===true?"✓":c===false?"":formatMathHTML(String(c??""))}</td>`).join("")}</tr>`;
+          if(r && typeof r==="object"){
+            const vals = Object.values(r);
+            return `<tr>${vals.map(c=>`<td>${c===true?"✓":c===false?"":formatMathHTML(String(c??""))}</td>`).join("")}</tr>`;
+          }
+          return `<tr><td>${formatMathHTML(String(r))}</td></tr>`;
+        }).join("");
+        return { kind:"html", html:`${spec.title?`<div style="font-weight:800;font-size:.82rem;margin-bottom:6px;color:var(--pd);">${esc(spec.title)}</div>`:""}<div class="tbl-w"><table class="tbl">${th}<tbody>${tb}</tbody></table></div>`, legend:"" };
+      }
+
+      // 13. SMART GENERIC FALLBACK (Never hides an unknown diagram_spec!)
+      const entries = Object.entries(spec).filter(([k,v])=>k!=="type" && v!==null && v!==undefined && v!=="");
+      if(!entries.length) return null;
+      const rowsHtml = entries.map(([k,v])=>{
+        const val = typeof v==="object" ? JSON.stringify(v) : String(v);
+        return `<tr><td style="font-weight:800;color:var(--pd);text-transform:capitalize;">${esc(k.replace(/_/g," "))}</td><td>${formatMathHTML(val)}</td></tr>`;
+      }).join("");
+      return { kind:"html", html:`<div class="row mb1"><span class="bdg b-teal">📊 Rajah: ${esc(tp)}</span></div><div class="tbl-w"><table class="tbl"><tbody>${rowsHtml}</tbody></table></div>`, legend:"" };
     }
 
     function renderInteractiveDiagram(q){
-      const svg = buildDiagramSVG(q);
-      if(!svg) return "";
+      const content = buildDiagramContent(q);
+      if(!content) return "";
+      if(content.kind==="html"){
+        return `<div class="diag-wrap" style="padding:10px;">${content.html}</div>`;
+      }
       const d = UI.diag;
       return `
         <div class="diag-wrap">
@@ -781,9 +1238,10 @@
             </div>
           </div>
           <div class="diag-stage" id="diagStage">
-            <div class="diag-inner" id="diagInner" style="transform:translate(${d.x}px,${d.y}px) scale(${d.z}) rotate(${d.rot}deg)">${svg}</div>
+            <div class="diag-inner" id="diagInner" style="transform:translate(${d.x}px,${d.y}px) scale(${d.z}) rotate(${d.rot}deg)">${content.html}</div>
             ${d.tip ? `<div class="diag-tip" id="diagTip">${esc(d.tip)}</div>` : `<div class="diag-tip hidden" id="diagTip"></div>`}
           </div>
+          ${content.legend ? `<div class="diag-legend">${content.legend}</div>` : ""}
         </div>`;
     }
 
